@@ -37,10 +37,24 @@ Reproducers have a shell, because they build and run code.
 2. Restart Claude Code.
 3. Run `/swarm-audit`. On the first run it asks to create two agent files in `.claude/agents/`,
    then asks you to restart once.
-4. Add the settings block it shows to `.claude/settings.json`. It stops agents reading `.env`
-   files and keys.
-5. If you will reproduce findings, turn on the sandbox it recommends. It keeps the reproducers'
-   commands off the internet, except hosts you approve, and inside the working folder.
+4. Add the safety settings it shows to `.claude/settings.json`:
+
+   ```json
+   {
+     "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] },
+     "sandbox": { "enabled": true, "allowUnsandboxedCommands": false }
+   }
+   ```
+
+   - The **deny rules** stop every agent reading `.env` files and keys.
+   - The **sandbox** keeps shell commands off the internet, except hosts you approve, and inside
+     the working folder. Only the reproducers and the build run shell commands. The first run asks
+     you to approve a few download hosts for the build.
+
+The skill checks these settings at the start of every run: the deny rules always, and the sandbox
+when you ask it to reproduce findings. If one is missing, it shows the block and asks whether to
+add it or go on without it. Without the sandbox you can still run read only. In an unattended run
+with the sandbox off, it skips reproduction and says so in the report.
 
 You need:
 - Claude Code with access to the Opus and Sonnet models;

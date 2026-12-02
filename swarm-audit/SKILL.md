@@ -88,22 +88,35 @@ in the workspace your task names, do that task for the findings it names, then s
 bind every tool you use, including the shell. Nothing leaves this machine.
 ```
 
-Show the user this block for `.claude/settings.json`; you cannot edit that file:
+**Safety settings.** They go in `.claude/settings.json` (project) or `~/.claude/settings.json`
+(user). You cannot edit those files: show this block and let the user add it.
 
 ```json
-{ "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] } }
+{
+  "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] },
+  "sandbox": { "enabled": true, "allowUnsandboxedCommands": false }
+}
 ```
 
-Tell the user plainly that reproducers have a shell, and that only their rules and the session's
-permission mode keep them in bounds. There is no write guard. Recommend, for runs that reproduce,
-turning on Claude Code's sandbox in the same file (`"sandbox": { "enabled": true,
-"allowUnsandboxedCommands": false }`): it blocks shell commands from reaching the internet, except
-hosts the user approves, and from writing outside the working folder. The first run then asks to
-approve a few download hosts for the build.
+- **Deny rules** stop every agent reading secrets. Finders, verifiers and merges have no shell, but
+  their Read tool can open any file. Checked at the start of every run (step A).
+- **Sandbox** boxes in shell commands: no internet except hosts the user approves, no writes
+  outside the working folder. Only reproducers and your build have a shell.
+  `allowUnsandboxedCommands: false` stops a command asking to run outside it. Checked in step A
+  when the run reproduces, before the build starts. The first run asks to approve a few download
+  hosts for the build.
+
+To check, read `.claude/settings.json`, `.claude/settings.local.json` and `~/.claude/settings.json`
+and look for these entries. If one is missing, show the block and ask the user to add it, or to go
+on without it. Record the answer in the ledger. Reproducers' rules are instructions, not a guard,
+so say plainly that without the sandbox only those rules and the permission mode keep them in
+bounds.
 
 ## Step A. Ask
 
-Ask for what the user has not given, repeat the answers back, and get a yes.
+Ask for what the user has not given, repeat the answers back, and get a yes. Then check the deny
+rules, and the sandbox too if the run reproduces (Setup, Safety settings). If the sandbox is off
+and the user does not want to go on without it, make it a read-only run.
 
 1. **The audit plan**, a file or pasted text.
 2. **The repos:** each one's folder and the branch to audit. Record the branch's commit when the
@@ -298,8 +311,9 @@ Report what was found as it is. Do not search for existing issues; the engineer 
   run is told to the user and recorded.
 - After each step, tell the user in one line: workers used, findings by status, minutes left.
 - **Unattended** (the user says so and gives parts): ask for the parts in order and one total
-  budget in step A, then ask nothing more. Each part is its own run; steps 5 to 7 may run once at
-  the end. Reread this file before each part. Keep `audit-runs/<name>/progress.md`: parts done with
+  budget in step A, then ask nothing more. If the sandbox is off in an unattended run, make it
+  read only: no build and no reproducers, and say so in the report. Each part is its own run;
+  steps 5 to 7 may run once at the end. Reread this file before each part. Keep `audit-runs/<name>/progress.md`: parts done with
   their time, the part in progress, totals against the budget. Where a step would wait for the
   user, take the cautious choice and record it: a changed file outside scope, continue; a step
   failing three times, move to the next part; a build failing twice, `NOT RUN: build failed`. Post
