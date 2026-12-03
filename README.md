@@ -49,7 +49,7 @@ Reproducers have a shell, because they build and run code.
 
    ```json
    {
-     "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] },
+     "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(**/.env)", "Read(**/.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] },
      "sandbox": {
        "enabled": true,
        "allowUnsandboxedCommands": false,
