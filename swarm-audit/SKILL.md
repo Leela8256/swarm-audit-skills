@@ -42,7 +42,7 @@ rules every time you start workers.
 | **Parallel** | Start every worker that may start in one message |
 | **Independent** | A verifier sees only the claim card. A reproducer sees only the claim card and the verifier's answer. No worker sees the finder's answer, and nothing else is shared between workers |
 | **One judge per question** | One verifier and one reproducer per finding. The next stage settles disagreement, never you and never a second worker |
-| **Failures stay local** | A worker with no answer or a broken one is started once more, then marked `incomplete`. One stopped by the model's safety safeguards is never restarted. A failed build marks every reproducer `NOT RUN: build failed`. Nothing else stops |
+| **Failures stay local** | A worker with no answer or a broken one is started once more, then marked `incomplete`. One stopped by the model's safety safeguards is never restarted. A failed build does not end the run: findings an interpreter can run still go to reproducers, and the rest become `NEEDS INVESTIGATION: build failed` drafts (step 5). Nothing else stops |
 | **Time** | No new finders from 75 percent of the budget, no new reproducers from 80 percent, and from 100 percent only P0 and P1 verifiers and merges. Keep the last 10 percent for steps 7 and 8. Mark what was not started `skipped`, with the reason |
 
 ## Setup, once per project
@@ -94,17 +94,28 @@ bind every tool you use, including the shell. Nothing leaves this machine.
 ```json
 {
   "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] },
-  "sandbox": { "enabled": true, "allowUnsandboxedCommands": false }
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "failIfUnavailable": true,
+    "network": { "allowedDomains": ["<the hosts the build downloads from>"] }
+  }
 }
 ```
 
 - **Deny rules** stop every agent reading secrets. Finders, verifiers and merges have no shell, but
   their Read tool can open any file. Checked at the start of every run (step A).
-- **Sandbox** boxes in shell commands: no internet except hosts the user approves, no writes
-  outside the working folder. Only reproducers and your build have a shell.
-  `allowUnsandboxedCommands: false` stops a command asking to run outside it. Checked in step A
-  when the run reproduces, before the build starts. The first run asks to approve a few download
-  hosts for the build.
+- **Sandbox** boxes in shell commands: no internet except the listed hosts, no writes outside the
+  working folder. Only reproducers and your build have a shell. `allowUnsandboxedCommands: false`
+  stops a command asking to run outside it. `failIfUnavailable: true` makes the session stop
+  rather than run unprotected where the sandbox does not exist: it exists on macOS and Linux only,
+  so on Windows the user runs Claude Code inside WSL2. Checked in step A when the run reproduces,
+  before the build starts.
+- **allowedDomains** are the hosts the build and the software's own installers download from. A
+  host not listed is refused and the build fails. For RocketRide: `registry.npmjs.org`,
+  `codeload.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`,
+  `pypi.org`, `files.pythonhosted.org`, `repo.maven.apache.org`. When a build log or a sandbox
+  notice names a refused host, tell the user the host to add; never retry blindly.
 
 To check, read `.claude/settings.json`, `.claude/settings.local.json` and `~/.claude/settings.json`
 and look for these entries. If one is missing, show the block and ask the user to add it, or to go
@@ -185,34 +196,52 @@ every known problem as a pass 1 verifier at the start. Save each finder's answer
 **Step 3. Verify.** Save each answer to `verdicts/<id>.md`, check its quotes with a command, and
 set the status: yes to all three questions, `verified with code`; a no with counter-evidence that
 checks out, `refuted`; unsure with no "no", `needs investigation`; no answer or bad evidence, start
-it once more, then `incomplete`. If it refutes the claim but confirms a smaller part, add a row
-`<id>b` for that part. From here on, a finding's priority is the verifier's, not the finder's.
+it once more, then `incomplete`. "Intended or known: yes" with a quote that checks out is
+`by design`: it is not reproduced, and goes in the report's Not filed table with the quote. If it
+refutes the claim but confirms a smaller part, add a row `<id>b` for that part. From here on, a
+finding's priority is the verifier's, not the finder's.
 
 **Step 4. Merge.** Per pass, write `merge-input-p<pass>.md` with that pass's `verified with code`
 and `needs investigation` rows; for pass 2 add pass 1's kept rows, so a repeat is not reproduced
 twice. Mark the others in each group as merged into the kept one, keeping every distinct trigger
 and path.
 
-**Read only.** Write each kept finding yourself with the `issue-draft` skill and the audit
-additions: Verdict `NOT RUN: read only`, Recommended the verifier's priority, Action `hold`. Title and Description come
-from the verifier's Title, What is wrong and Why it matters; Steps to Reproduce from its How to run
-it, as a finding nobody has run. Skip step 7 checks 2 to 5, and go to step 8.
+**Needs investigation drafts.** A finding verified by reading but not run still gets a draft, so
+the engineer has the steps. Write it yourself with the `issue-draft` skill and the audit additions:
+Verdict `NEEDS INVESTIGATION: <reason>` (`read only`, `build failed`, `needs <hardware or
+service>`, `stopped by safeguards`, `out of time`), Recommended the verifier's priority, Action
+`hold`. Title and Description come from the verifier's Title, What is wrong and Why it matters;
+Steps to Reproduce from its How to run it, as a finding nobody has run; Screenshots / Logs hold
+the verifier's quotes, labelled "Code, not a log". Every word is copied, so assemble these drafts
+from the verdict files with a script. Skip step 7 checks 2 to 5 for them.
+
+**Read only.** Write a needs investigation draft for every kept finding and go to step 8.
 
 ## Step 5. Build
 
 Items 2 to 5 start right after step B. Items 1, 6 and 7 run after each merge.
 
 1. **Choose what to run:** the kept `verified with code` and `needs investigation` findings within
-   the user's priorities, P0 first. List them in the ledger.
+   the user's priorities, P0 first. List them in the ledger with the verifier's Needs to run line
+   (`interpreter only`, `built program`, or `hardware or service`). A finding that needs hardware
+   or a service this machine lacks is not run: it gets a needs investigation draft naming what is
+   missing.
 2. **Make the workspace:** a fresh full clone at the audited commit (clone from the local clone,
    then check out that commit).
-3. **Build it** with the project's documented build command, from source, never in a
-   linked worktree. Build tools go into a private virtual environment, never the system. On failure,
-   read the log, fix the cause once and retry; if it still fails, tell the user and mark every
-   reproducer `NOT RUN: build failed`.
+3. **Build it** with the project's documented build command, from source, never in a linked
+   worktree. Build tools go into a private virtual environment, never the system. On failure, read
+   the log and fix one cause at a time, up to three attempts: a missing tool goes into the venv; a
+   refused download host is told to the user to add to `allowedDomains`; a missing system package
+   is named to the user. Keep every attempt's log in `$R/build-logs/`. If the user is present, ask
+   whether they want to fix the build themselves before you go on. If it still fails, go on
+   without a build: reproducers get only the findings whose Needs to run is `interpreter only`,
+   and every other finding gets a needs investigation draft with reason `build failed`. The report
+   names what failed and the log.
 4. **Smoke test.** Run each built program once and one existing test file; note tests that already
    fail. Find out how the software loads its source, what it installs by itself, and how a crash
-   differs from an ordinary failure.
+   differs from an ordinary failure. Without a build, record instead how to run the interpreter
+   against the clone's source (for Python, `python3` with the source folders on `sys.path`) and
+   which modules import compiled code and so cannot run.
 5. **Write `$R/REPRO-NOTES.md`,** only with commands you ran: the repo, branch and commit, and one
    build line that reproducers copy into each draft; the layout (the clone is read only, each built
    program and how to call it, `wt/`, `evidence/`, `drafts/`); verified commands to run the
@@ -258,8 +287,8 @@ Write hints only from the verifier's How to run it and Settled by reading lines 
 `REPRO-NOTES.md`. Never a hint that says what to find.
 
 - Save each draft to `issues/<id>.md` unchanged and its closing block to the ledger.
-- **Stopped by the model's safety safeguards:** record `NOT RUN: stopped by safeguards`, treat its
-  files as unreviewed, never restart it with reworded instructions or do its work yourself. Tell
+- **Stopped by the model's safety safeguards:** write a needs investigation draft with reason
+  `stopped by safeguards`, treat its files as unreviewed, never restart it with reworded instructions or do its work yourself. Tell
   the user once, name the findings, and point to the Cyber Verification Program
   (https://support.claude.com/en/articles/14604842-real-time-cyber-safeguards-on-claude).
 - **No answer,** or a draft that fails step 7 twice: `incomplete`. Restart once only if the
@@ -289,11 +318,12 @@ Report what was found as it is. Do not search for existing issues; the engineer 
 1. **`report.md`** in the run folder, as step 3 of the `issue-draft` skill says, with the drafts
    and their audit records unchanged and no facts of your own. Add: in the opening, how many
    findings were verified by reading and how many run, at which commit; **Result** before the
-   Summary (verdict, count, issue numbers, including `NOT RUN` with reasons); Summary columns audit
-   label, verdict, recommended, ordered by recommended label, verdict, number; **What
-   running changed** (only what reading did not show, most important
-   first); **How the issues were run** (commits, build, shared stubs and limits); and inside Not
-   filed, a **Not run** table (number, title, audit label, why, status from reading).
+   Summary (verdict, count, issue numbers, including `NEEDS INVESTIGATION` by reason); Summary
+   columns audit label, verdict, recommended, ordered by recommended label, verdict, number;
+   **What running changed** (only what reading did not show, most important first); **How the
+   issues were run** (commit, build or why there was none, shared stubs and limits); the needs
+   investigation drafts after the reproduced ones, grouped by reason; and in Not filed, the
+   `by design` findings with their quotes and the `refuted` ones first guessed P0 or P1.
 2. **`summary.md`:** findings by status, verdicts by priority, refuted findings first guessed P0 or
    P1 with the verifier's reason, known problems and their status, safeguard stops and findings not
    run, coverage, workers used, time used against the budget.
@@ -316,7 +346,8 @@ Report what was found as it is. Do not search for existing issues; the engineer 
   steps 5 to 7 may run once at the end. Reread this file before each part. Keep `audit-runs/<name>/progress.md`: parts done with
   their time, the part in progress, totals against the budget. Where a step would wait for the
   user, take the cautious choice and record it: a changed file outside scope, continue; a step
-  failing three times, move to the next part; a build failing twice, `NOT RUN: build failed`. Post
+  failing three times, move to the next part; a build failing three times, go on without it as step
+  5 says. Post
   nothing, and write nothing outside the audit folder and the workspace. Stop when the parts are
   done or time is up: check the drafts that are in, write the report, and write what is left to
   `progress.md`.
@@ -373,14 +404,17 @@ Answer exactly in this format. Each quote on its own line: path, `:line`, `: `, 
 backticks, copied exactly. About ten quotes at most.
 
 Code behavior: yes / no / unsure.
-Trigger reachable: yes / no / unsure.
+Trigger reachable: yes / no / unsure. Name the real caller that can send it (a shipped client, the engine, a node, an operator command), or say that only a hand-written client or an injected failure could.
 Harm real: yes / no / unsure.
+Intended or known: yes / no / unsure. Read the comments, docstrings and tests around the lines. A behaviour they describe as chosen on purpose is by design, with the quote, not a bug, unless the plan says it is wrong.
 Supporting evidence:
 <quotes, or none>
 Counter-evidence:
 <quotes, or none>
+Claim as the evidence supports it: one sentence, no wider than what you quoted.
 Settled by reading the code: yes / no. If no, what only running it can settle.
-Priority: P0 / P1 / P2 / P3 by the rubric in pack.md, with a condition if it depends on one.
+Needs to run: interpreter only / built program / hardware or service (<which>). Interpreter only means a script with the source folders on the path reaches the lines without compiled code.
+Priority: P0 / P1 / P2 / P3 by the rubric in pack.md, from the real caller and the claim as supported, not from the worst case the card names; with a condition if it depends on one.
 Reason: at most three sentences.
 How to run it: entry point, trigger input, what to observe, and a normal input as control. At most four sentences.
 Title: what goes wrong, in plain words, at most 14 words.
@@ -418,10 +452,19 @@ the claim's line numbers refer to it.
 
 Answer in order: does the code behave as claimed; can a real caller reach the trigger (name the
 entry point and how far your harness is from a real outside caller); is the harm real (what you saw,
-with numbers).
+with numbers); is it intended or already known. For the last one read the comments, docstrings and
+tests around the lines, then `git log -L<lines>:<path>` and `git blame` on them and read the commit
+messages. A behaviour a commit or comment says was chosen on purpose is by design: report it so,
+with the commit, unless the plan says it is wrong.
 
 How to prove it:
 - Always a control: a normal input through the same harness that does not trigger.
+- An honest test: no patch, stub or setting of yours may create the fault. Your harness would pass
+  on correct code.
+- The label comes from what you saw, not from the claim. Lower it when the trigger needs a
+  hand-written client, an injected failure, hardware the deployment lacks, or code nobody ships,
+  and say so under Why this severity. Where the claim says more than you showed, narrow the title
+  and say so under "Correction to the audit:".
 - Test a chain one link at a time and report each. "Partly" is fine.
 - A stubbed failure shows what the code does after it, not that it happens in real use. Show both
   if you can, separately.
@@ -433,7 +476,8 @@ How to prove it:
 - If the harm needs code nobody has written, search for code that does it and name it, or say none.
 - Scaling: size, time and memory at growing sizes, stopping near 60 seconds. Races: many trials,
   with the count ("crashed 10 of 10").
-- Code that cannot run here: COULD NOT RUN. A model of the logic is allowed, labelled as such.
+- Code that cannot run here (no build, missing hardware or service): COULD NOT RUN. Say exactly
+  what is missing and what to run once it is there. A model of the logic is allowed, labelled as such.
 
 Verdict, one of: REPRODUCED (you ran it and saw the harm); PARTLY REPRODUCED (the faulty
 behaviour is real, but the path from a real caller or the full harm was not shown; say which);
@@ -474,15 +518,17 @@ draft format" block from `ISSUE_DRAFT_DIR/SKILL.md`, both unchanged.
 Use the issue draft format below with these additions. Where they differ, these win.
 
 The record line is the "Audit record":
-> **Audit record.** Number: <n> · Source: <finding id> · Audit title: <unchanged> · Audit label: <P0-P3> · Verdict: <REPRODUCED | PARTLY REPRODUCED | NOT REPRODUCED | COULD NOT RUN | NOT RUN: <reason>> · Recommended: <P0-P3, or none> · Private: <yes/no> · File in: <owner/repo, or private advisory> · Action: <file new | file as private advisory | do not file | hold>
+> **Audit record.** Number: <n> · Source: <finding id> · Audit title: <unchanged> · Audit label: <P0-P3> · Verdict: <REPRODUCED | PARTLY REPRODUCED | NOT REPRODUCED | COULD NOT RUN | NEEDS INVESTIGATION: <reason>> · Recommended: <P0-P3, or none> · Private: <yes/no> · File in: <owner/repo, or private advisory> · Action: <file new | file as private advisory | do not file | hold>
 
 - Description: from what you saw when you ran it, with `path:lines` at the commit you ran. Where
-  running showed something different, add a paragraph starting "Correction to the audit:".
+  running showed something different, add a paragraph starting "Correction to the audit:". End
+  with one line: who can send the trigger in real use, and whether a comment, docstring or commit
+  says the behaviour is intended.
 - Steps to Reproduce: the last step runs your harness; workspace paths start with $R.
 - Version / Environment: the build line from REPRO-NOTES.md, on one line.
 - Screenshots / Logs: lines from your raw logs, with the control result under them. The lead
   checks every line against the raw log.
-- Severity: the recommended label. For NOT REPRODUCED or NOT RUN, the audit's label; that draft is
+- Severity: the recommended label. For NOT REPRODUCED or NEEDS INVESTIGATION, the audit's label; that draft is
   not filed as it stands.
 - Action: "do not file" for NOT REPRODUCED.
 - Private: you may raise it, never lower it.
@@ -505,6 +551,8 @@ Clean-up: <processes stopped, ports freed, images detached>
 - `Verified with code`: a second worker read the code and could not disprove it. `REPRODUCED`: a
   reproducer ran the real code with a control and saw it. One reproducer decides each finding, so
   it can be wrong; its harness and raw logs are kept, and every quoted log line was checked.
+- `NEEDS INVESTIGATION`: verified by reading, not run; its draft holds the steps to run and why
+  it was not run here. `by design`: a comment, docstring or commit says the behaviour is intended.
 - Reproductions often use stubs or shortened timers; each draft says which.
 - Safety safeguards may stop reproducers on security findings. Those are not run, not false.
 - The code the agents read and run is sent to Anthropic's servers, as in any Claude Code session.

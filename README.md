@@ -42,14 +42,29 @@ Reproducers have a shell, because they build and run code.
    ```json
    {
      "permissions": { "deny": ["Read(./.env)", "Read(./.env.*)", "Read(~/.ssh/**)", "Read(~/.aws/**)"] },
-     "sandbox": { "enabled": true, "allowUnsandboxedCommands": false }
+     "sandbox": {
+       "enabled": true,
+       "allowUnsandboxedCommands": false,
+       "failIfUnavailable": true,
+       "network": {
+         "allowedDomains": [
+           "registry.npmjs.org", "codeload.github.com", "objects.githubusercontent.com",
+           "release-assets.githubusercontent.com", "pypi.org", "files.pythonhosted.org",
+           "repo.maven.apache.org"
+         ]
+       }
+     }
    }
    ```
 
    - The **deny rules** stop every agent reading `.env` files and keys.
-   - The **sandbox** keeps shell commands off the internet, except hosts you approve, and inside
-     the working folder. Only the reproducers and the build run shell commands. The first run asks
-     you to approve a few download hosts for the build.
+   - The **sandbox** keeps shell commands off the internet, except the listed hosts, and inside
+     the working folder. Only the reproducers and the build run shell commands.
+   - **allowedDomains** are the hosts the build downloads from. The list above is what the
+     RocketRide build needs; add any host your build log reports as refused.
+   - **failIfUnavailable** makes Claude Code stop instead of running unprotected where the sandbox
+     does not exist.
+   - **Windows:** the sandbox exists on macOS and Linux only. Run Claude Code inside WSL2.
 
 The skill checks these settings at the start of every run: the deny rules always, and the sandbox
 when you ask it to reproduce findings. If one is missing, it shows the block and asks whether to
@@ -84,7 +99,8 @@ Reproduce: P0 and P1 only
 Everything goes into `audit-runs/<name>/runs/run-001/`:
 
 - `report.md`, read this first: a summary table, what running the code showed, and every issue
-  draft;
+  draft. A finding that was verified by reading but could not be run is marked
+  `NEEDS INVESTIGATION` with the reason, and its draft holds the steps to run;
 - `issues/<id>.md`: one draft per finding;
 - `summary.md` and `ledger.md`: the full record of the run.
 
@@ -99,6 +115,12 @@ Actual Behavior, Severity, Platform, Version / Environment, Screenshots / Logs.
 - **Start small,** for example a few thousand lines read only. Rough guide: about 6,000 lines
   takes 30 to 45 minutes read only, or 1.5 to 2 hours with P0 and P1 reproduced.
 - **Cost.** It reports time, not money, so watch the cost on large scopes.
+- **If the build fails,** the run goes on: findings an interpreter can run are still reproduced,
+  the rest become `NEEDS INVESTIGATION: build failed` drafts, and the report names what failed. If
+  you are at the keyboard it asks first whether you want to fix the build yourself.
+- **The branch moves.** The skill records the branch's commit when the run starts and audits only
+  that commit; the report names it. If the branch is changing fast, audit a quieter one or re-run
+  on a later commit.
 - **Agents can be wrong.** Read every P0 and P1 before filing it, and check whether an issue
   already exists.
 - **Private findings** must not go into a public tracker. Use a private security advisory.
