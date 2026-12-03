@@ -11,13 +11,14 @@ ledger, remove duplicates, build the code, check the drafts and write the report
 for problems, judge a finding or reproduce one yourself. Workers do that.
 
 ```
-A Ask -> B Prepare
-1 Find -> 2 Deduplicate -> 3 Verify -> 4 Merge -> 5 Build -> 6 Reproduce -> 7 Check -> 8 Report
-finders   you              verifiers   merge       you         reproducers     you        you
+A Ask -> B Prepare the audit -> P Prepare the build (own clock, kept per commit)
+1 Find -> 2 Deduplicate -> 3 Verify -> 4 Merge -> 5 Hand out -> 6 Reproduce -> 7 Check -> 8 Report
+finders   you              verifiers   merge       you          reproducers     you        you
 ```
 
-Steps 1 to 4 only read code; steps 5 to 7 run it. A finding becomes an issue to file only when a
-reproducer ran it and saw it happen.
+Step P builds and warms up the software once per commit, on its own clock. The time budget starts
+when it is green and covers steps 1 to 8 only. Steps 1 to 4 only read code; steps 5 to 7 run it. A
+finding becomes an issue to file only when a reproducer ran it and saw it happen.
 
 | Part | What it is |
 | --- | --- |
@@ -25,7 +26,9 @@ reproducer ran it and saw it happen.
 | `swarm-reproducer` | Runs code (adds Bash, Write, Edit) in its own worktrees. Returns issue drafts |
 | Audit folder | `audit-runs/<name>/`: `pack.md`, `files.txt`, `tasks/`, `runs/run-NNN/` with every answer |
 | Ledger | `runs/run-NNN/ledger.md`, the one record of the run, kept by you |
-| Workspace `$R` | `<name>-repro/`, no spaces in the path: the built clone, worktrees, evidence, `REPRO-NOTES.md` |
+| Build folder | `audit-runs/<name>/builds/<commit>/`: the clone built at that commit, made once by step P and reused by every run |
+| Cache | `audit-runs/cache/`: package stores and run-time downloads shared by every build and run |
+| Workspace `$R` | `audit-runs/<name>/runs/run-NNN/repro/`: worktrees, evidence, drafts, `REPRO-NOTES.md`. Everything above lives inside the working folder, because the sandbox allows writes nowhere else; if the working folder's path has a space, make a short symlink to it and use that path |
 
 ## How the swarm runs
 
@@ -42,8 +45,8 @@ rules every time you start workers.
 | **Parallel** | Start every worker that may start in one message |
 | **Independent** | A verifier sees only the claim card. A reproducer sees only the claim card and the verifier's answer. No worker sees the finder's answer, and nothing else is shared between workers |
 | **One judge per question** | One verifier and one reproducer per finding. The next stage settles disagreement, never you and never a second worker |
-| **Failures stay local** | A worker with no answer or a broken one is started once more, then marked `incomplete`. One stopped by the model's safety safeguards is never restarted. A failed build does not end the run: findings an interpreter can run still go to reproducers, and the rest become `NEEDS INVESTIGATION: build failed` drafts (step 5). Nothing else stops |
-| **Time** | No new finders from 75 percent of the budget, no new reproducers from 80 percent, and from 100 percent only P0 and P1 verifiers and merges. Keep the last 10 percent for steps 7 and 8. Mark what was not started `skipped`, with the reason |
+| **Failures stay local** | A worker with no answer or a broken one is started once more, then marked `incomplete`. One stopped by the model's safety safeguards is never restarted. A build that is not green (step P) does not end the run: findings an interpreter can run still go to reproducers, and the rest become `NEEDS INVESTIGATION: build failed` drafts. Nothing else stops |
+| **Time** | The budget starts when step P is green, or when the user chooses to go on without a build. No new finders from 75 percent of the budget, no new reproducers from 80 percent, and from 100 percent only P0 and P1 verifiers and merges. Keep the last 10 percent for steps 7 and 8. Mark what was not started `skipped`, with the reason |
 
 ## Setup, once per project
 
@@ -98,7 +101,7 @@ bind every tool you use, including the shell. Nothing leaves this machine.
     "enabled": true,
     "allowUnsandboxedCommands": false,
     "failIfUnavailable": true,
-    "network": { "allowedDomains": ["<the hosts the build downloads from>"] }
+    "network": { "allowedDomains": ["<the hosts in the dependency list, step P>"] }
   }
 }
 ```
@@ -143,7 +146,8 @@ and the user does not want to go on without it, make it a read-only run.
 1. Create `audit-runs/<name>/` and write `pack.md` with these numbered sections, because the tasks
    refer to them: 1 the plan; 2 each repo's folder and commit; 3 in scope; 4 out of scope;
    5 untrusted input; 6 what is not a finding (style, naming); 7 the priority rubric; 8 checks per
-   area; 9 the area map (each folder in scope, its area label and the repo it belongs to).
+   area; 9 the area map (each folder in scope, its area label and the repo it belongs to);
+   10 dependencies, filled in by step P.
 
    Default rubric: **P0** wrong data to a caller, another caller's data, code execution, or control
    by an outsider. **P1** loss of service needing a restart, leaked secrets, or wrong charges.
@@ -160,8 +164,43 @@ and the user does not want to go on without it, make it a read-only run.
    changes), the task table, findings (id, claim, location, priority, status, also found by,
    merged into), reproductions (task, verdict, check result, draft file) and
    coverage per slice (lines, files fully, partly and not reviewed).
-7. **Start the build now,** unless the run is read only: step 5, items 2 to 5, long commands in
-   the background.
+7. Unless the run is read only, do step P before any finder starts.
+
+## Step P. Prepare the build
+
+Done once per commit, outside the time budget, so the audit measures reading and reproducing, not
+compiling. Report its own time separately. Everything here runs inside the sandbox; a command the
+sandbox refuses is given to the user to run themselves, with the exact command, and never retried
+another way.
+
+1. **Reuse first.** If `builds/<commit>/` exists and `git -C builds/<commit> rev-parse HEAD` is the
+   plan's commit, with `git status --short` clean and the built program present, skip to item 6.
+2. **Clone** from the local clone into `builds/<commit>/` and check out the commit. Never a linked
+   worktree.
+3. **Caches.** Point every package store and run-time download at `audit-runs/cache/` before
+   building, and set the same variables for every build and reproducer command. The project notes
+   below name the variables; for a new project, find each tool's cache setting first.
+4. **Build** with the project's documented build command, from source. Build tools go into a
+   private virtual environment in the cache folder, never the system. On failure read the log and
+   fix one cause at a time, up to three attempts: a missing tool into the venv; a refused download
+   host or a blocked write path named to the user (host for `allowedDomains`, path to move inside
+   the working folder); a missing system package named to the user. Keep each attempt's log in
+   `builds/<commit>/build-logs/`. If the user is present, ask whether they want to fix the build
+   themselves. If it is still not green, the run goes on as "no build": tell the user, and step 5
+   gives reproducers only `interpreter only` findings.
+5. **Warm up.** Start the built program once. Run one existing test file per in-scope area, chosen
+   from the plan, never a whole package; skip and note a test that would install a heavy
+   dependency such as torch. Pre-download the run-time files the dependency list names. Note how
+   the software loads its source, what it installs by itself, and how a crash differs from an
+   ordinary failure.
+6. **Dependency list.** With a command, collect the dependency files of the in-scope areas (for
+   example every `requirements.txt` under them) and add the run-time downloads the user names.
+   Write them as section 10 of `pack.md`, "Dependencies", with the hosts they come from. Check the
+   sandbox `allowedDomains` holds those hosts and nothing else the build does not need; name any
+   missing host to the user. During the run, a download not on this list is a finding (a hidden
+   download), never a blocker.
+7. **Green** means: the built program starts, the warm-up tests ran, and the dependency list is
+   written. Record the time step P took. The audit clock starts now.
 
 ## Steps 1 to 4. Read
 
@@ -217,48 +256,45 @@ from the verdict files with a script. Skip step 7 checks 2 to 5 for them.
 
 **Read only.** Write a needs investigation draft for every kept finding and go to step 8.
 
-## Step 5. Build
+## Step 5. Hand out
 
-Items 2 to 5 start right after step B. Items 1, 6 and 7 run after each merge.
+Item 1 runs after each merge; items 2 and 3 once, before the first reproducer.
 
 1. **Choose what to run:** the kept `verified with code` and `needs investigation` findings within
    the user's priorities, P0 first. List them in the ledger with the verifier's Needs to run line
    (`interpreter only`, `built program`, or `hardware or service`). A finding that needs hardware
    or a service this machine lacks is not run: it gets a needs investigation draft naming what is
-   missing.
-2. **Make the workspace:** a fresh full clone at the audited commit (clone from the local clone,
-   then check out that commit).
-3. **Build it** with the project's documented build command, from source, never in a linked
-   worktree. Build tools go into a private virtual environment, never the system. On failure, read
-   the log and fix one cause at a time, up to three attempts: a missing tool goes into the venv; a
-   refused download host is told to the user to add to `allowedDomains`; a missing system package
-   is named to the user. Keep every attempt's log in `$R/build-logs/`. If the user is present, ask
-   whether they want to fix the build themselves before you go on. If it still fails, go on
-   without a build: reproducers get only the findings whose Needs to run is `interpreter only`,
-   and every other finding gets a needs investigation draft with reason `build failed`. The report
-   names what failed and the log.
-4. **Smoke test.** Run each built program once and one existing test file; note tests that already
-   fail. Find out how the software loads its source, what it installs by itself, and how a crash
-   differs from an ordinary failure. Without a build, record instead how to run the interpreter
-   against the clone's source (for Python, `python3` with the source folders on `sys.path`) and
-   which modules import compiled code and so cannot run.
-5. **Write `$R/REPRO-NOTES.md`,** only with commands you ran: the repo, branch and commit, and one
-   build line that reproducers copy into each draft; the layout (the clone is read only, each built
-   program and how to call it, `wt/`, `evidence/`, `drafts/`); verified commands to run the
-   software, run one test and tell a crash apart; what the software downloads or
-   installs by itself; banned commands and paths; the priority rubric; and the area map from
-   `pack.md`. Copy `tasks/reproducer.md` and `tasks/issue-format.md` into `$R/tasks/`.
-6. **Copy each finding's claim card and verifier answer** to `$R/drafts/<id>-claim.md` and
-   `$R/drafts/<id>-verifier.md`. Never the finder's answer.
-7. **Group and give out space:** findings that share code in one task, at most three. Per task:
-   a worktree `$R/wt/<task>` from the built clone (an absolute path: with `git -C`, a relative path
-   lands inside the clone), an evidence folder `$R/evidence/<task>/`, and 50 ports.
+   missing. With no build, every `built program` finding gets a needs investigation draft with
+   reason `build failed`.
+2. **Write `$R/REPRO-NOTES.md`,** only with commands you ran in step P: the repo, branch and
+   commit, and one build line that reproducers copy into each draft; the layout (the build folder
+   is read only, each built program and how to call it, `wt/`, `evidence/`, `drafts/`, the cache
+   folder and its variables); verified commands to run the software, run one test and tell a crash
+   apart; the dependency list and the hosts it allows; banned commands and paths; the priority
+   rubric; and the area map from `pack.md`. With no build, record instead how to run the
+   interpreter against the source (for Python, `python3` with the source folders on `sys.path`) and
+   which modules import compiled code and so cannot run. Copy `tasks/reproducer.md` and
+   `tasks/issue-format.md` into `$R/tasks/`.
+3. **Copy each finding's claim card and verifier answer** to `$R/drafts/<id>-claim.md` and
+   `$R/drafts/<id>-verifier.md`, never the finder's answer, and **group and give out space:**
+   findings that share code in one task, at most three. Per task: a worktree `$R/wt/<task>` from
+   the build folder (an absolute path: with `git -C`, a relative path lands inside the clone), an
+   evidence folder `$R/evidence/<task>/`, and 50 ports.
 
 **RocketRide repos** (macOS arm64, December 2026; check it still holds).
 Put what applies into `REPRO-NOTES.md`, because reproducers read only that.
-- Build the clone with `./builder server:build --nodownload` (about 7 minutes; compiles from
-  source). Missing `python3-wheel` or `python3-build`: a private venv first on `PATH` for the build
-  only. Never run `./builder`, `pnpm install` or `npm install` in a linked worktree.
+- Build with `./builder server:build --nodownload` (compiles from source: about 7 minutes with a
+  warm vcpkg cache, about 50 minutes from scratch). It downloads about 1,700 npm packages and the
+  Python build tools, and the first engine start and each node's first load install more from PyPI.
+  Missing `python3-wheel` or `python3-build`: a private venv first on `PATH` for the build only.
+  Never run `./builder`, `pnpm install` or `npm install` in a linked worktree.
+- Caches, all under `audit-runs/cache/`: `UV_CACHE_DIR`, the pnpm store (`pnpm config set
+  store-dir`, or `npm_config_store_dir`), the vcpkg cache (`VCPKG_DEFAULT_BINARY_CACHE`), and
+  `TIKTOKEN_CACHE_DIR`. A store left in the home folder is outside the sandbox and the build fails
+  with a permission error inside `node_modules/.pnpm`.
+- Run-time downloads: tiktoken fetches its token tables (`cl100k_base`, `o200k_base`) from
+  `openaipublic.blob.core.windows.net` on first use; pre-download them in step P with
+  `TIKTOKEN_CACHE_DIR` set, and set it for reproducers, so they run without internet.
 - C++ tests: `./builder server:compile-tests server:copy-test-data`, then copy `aptest`, `engtest`,
   `nodetest` from `build/engine-*/test/` into `dist/server/`. Harness compile lines: `ninja -C
   <clone>/build -t commands engtest`. ASAN on macOS only in a reproducer's own harness, built with
@@ -321,7 +357,8 @@ Report what was found as it is. Do not search for existing issues; the engineer 
    Summary (verdict, count, issue numbers, including `NEEDS INVESTIGATION` by reason); Summary
    columns audit label, verdict, recommended, ordered by recommended label, verdict, number;
    **What running changed** (only what reading did not show, most important first); **How the
-   issues were run** (commit, build or why there was none, shared stubs and limits); the needs
+   issues were run** (commit, build or why there was none, step P's time, shared stubs and limits,
+   and any hidden download seen); the needs
    investigation drafts after the reproduced ones, grouped by reason; and in Not filed, the
    `by design` findings with their quotes and the `refuted` ones first guessed P0 or P1.
 2. **`summary.md`:** findings by status, verdicts by priority, refuted findings first guessed P0 or
@@ -342,12 +379,12 @@ Report what was found as it is. Do not search for existing issues; the engineer 
 - After each step, tell the user in one line: workers used, findings by status, minutes left.
 - **Unattended** (the user says so and gives parts): ask for the parts in order and one total
   budget in step A, then ask nothing more. If the sandbox is off in an unattended run, make it
-  read only: no build and no reproducers, and say so in the report. Each part is its own run;
-  steps 5 to 7 may run once at the end. Reread this file before each part. Keep `audit-runs/<name>/progress.md`: parts done with
+  read only: no build and no reproducers, and say so in the report. Step P runs once before the
+  first part. Each part is its own run; steps 5 to 7 may run once at the end. Reread this file before each part. Keep `audit-runs/<name>/progress.md`: parts done with
   their time, the part in progress, totals against the budget. Where a step would wait for the
   user, take the cautious choice and record it: a changed file outside scope, continue; a step
   failing three times, move to the next part; a build failing three times, go on without it as step
-  5 says. Post
+  P says. Post
   nothing, and write nothing outside the audit folder and the workspace. Stop when the parts are
   done or time is up: check the drafts that are in, write the report, and write what is left to
   `progress.md`.
@@ -485,7 +522,9 @@ NOT REPRODUCED (you tried in earnest; say what stops it); COULD NOT RUN.
 
 Rules, for every tool including the shell:
 - Nothing leaves this machine: no push, pull request, issue, comment or post. No network except
-  localhost and the installers REPRO-NOTES.md names; other packages go in a venv in your evidence folder.
+  localhost and the hosts in REPRO-NOTES.md's dependency list, with the cache variables it names set;
+  other packages go in a venv in your evidence folder. A download the software makes that is not
+  on the list is itself a finding: note the host and what fetched it, and report it.
 - Write only in your evidence folder and your worktree. The shared clone is read only: run
   them, never edit, rebuild or reinstall, and never run the commands REPRO-NOTES.md bans. To add a
   print or sleep, edit your worktree, build only what you need into your evidence folder, show the diff.
